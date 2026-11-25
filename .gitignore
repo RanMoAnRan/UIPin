@@ -11,6 +11,7 @@ release/
 # Internal docs & design specs
 docs/
 EDGE_STORE.md
+PRIVACY.md
 
 # Logs & caches
 npm-debug.log*
