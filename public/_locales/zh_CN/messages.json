@@ -1,0 +1,18 @@
+{
+  "extName": {
+    "message": "UIPin 界标",
+    "description": "扩展名称"
+  },
+  "extDescription": {
+    "message": "在任意网页点选标注界面修改意见，一键生成包含元素定位、组件信息与截图的结构化 Prompt，直接粘贴给 AI 编程助手。",
+    "description": "扩展简短描述"
+  },
+  "actionTitle": {
+    "message": "开启 / 关闭 UIPin 界标 (Alt+Shift+A)",
+    "description": "浏览器工具栏图标悬停提示"
+  },
+  "commandToggleDescription": {
+    "message": "开启或关闭当前标签页的 UIPin 界标",
+    "description": "快捷键说明"
+  }
+}

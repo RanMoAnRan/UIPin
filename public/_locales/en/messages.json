@@ -1,0 +1,18 @@
+{
+  "extName": {
+    "message": "UIPin",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "Visually annotate any webpage with pins, move offsets, and screenshots, then copy a structured Prompt for AI coding assistants.",
+    "description": "Short description of the extension"
+  },
+  "actionTitle": {
+    "message": "Toggle UIPin Annotator (Alt+Shift+A)",
+    "description": "Toolbar icon tooltip"
+  },
+  "commandToggleDescription": {
+    "message": "Toggle UIPin annotator on the current tab",
+    "description": "Keyboard shortcut description"
+  }
+}

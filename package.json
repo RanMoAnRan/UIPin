@@ -1,0 +1,22 @@
+{
+  "name": "uipin",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "UIPin 界标 — 网页 UI 可视化标注浏览器扩展（Edge / Chrome），将页面批注、位移间距与截图一键转为结构化 Prompt 粘贴给 AI 编程助手",
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/generate-icons.mjs && node scripts/build.mjs",
+    "package": "npm run build && node scripts/package.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.32",
+    "happy-dom": "^17.4.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}
