@@ -27,6 +27,13 @@ const entries = [
     emptyOutDir: false,
     copyPublicDir: false,
   },
+  {
+    name: 'UicxUnsupportedPopup',
+    entry: resolve(rootDir, 'src/popup/unsupported.ts'),
+    fileName: 'unsupported.js',
+    emptyOutDir: false,
+    copyPublicDir: false,
+  },
 ];
 
 for (const item of entries) {
@@ -57,4 +64,4 @@ for (const item of entries) {
   });
 }
 
-console.log('✓ 构建完成：dist/service-worker.js, dist/content.js, dist/main-world-bridge.js');
+console.log('✓ 构建完成：dist/service-worker.js, dist/content.js, dist/main-world-bridge.js, dist/unsupported.js');

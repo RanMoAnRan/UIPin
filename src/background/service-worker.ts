@@ -1,74 +1,43 @@
-import type { CaptureVisibleTabResponse, RuntimeMessage, UiLanguage } from '../shared/types';
+import { loadSettings } from '../shared/storage';
+import type { CaptureVisibleTabResponse, RuntimeMessage } from '../shared/types';
+import {
+  handleActionClick,
+  updateTabBadge,
+  type ActionHandlerDeps,
+} from './action-handler';
 
-async function updateTabBadge(
-  tabId: number,
-  active: boolean,
-  count?: number,
-  uiLanguage: UiLanguage = 'zh'
-): Promise<void> {
-  try {
-    if (!active) {
-      await chrome.action.setBadgeText({ tabId, text: '' });
-      return;
-    }
-    const idleText = uiLanguage === 'en' ? 'ON' : '开';
-    const text = typeof count === 'number' && count > 0 ? String(count) : idleText;
-    await chrome.action.setBadgeText({ tabId, text });
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#2563EB' });
-  } catch {
-    // Tab may have been closed
-  }
-}
-
-async function isInjected(tabId: number): Promise<boolean> {
-  try {
-    const res = (await chrome.tabs.sendMessage(tabId, {
-      type: 'PING_ANNOTATOR',
-    } satisfies RuntimeMessage)) as { ok?: boolean } | undefined;
-    return Boolean(res?.ok);
-  } catch {
-    return false;
-  }
-}
+const actionDeps: ActionHandlerDeps = {
+  loadSettings: () => loadSettings(),
+  getDefaultActionTitle: () =>
+    chrome.i18n?.getMessage('actionTitle') || 'UIPin 界标',
+  sendMessageToTab: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
+  executeScript: (details) => chrome.scripting.executeScript(details),
+  setBadgeText: (details) => chrome.action.setBadgeText(details),
+  setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
+  setTitle: (details) => chrome.action.setTitle(details),
+  setPopup: (details) => chrome.action.setPopup(details),
+  openPopup:
+    typeof chrome.action.openPopup === 'function'
+      ? (options) => chrome.action.openPopup(options)
+      : undefined,
+  warn: (message, err) => console.warn(message, err),
+};
 
 chrome.action.onClicked.addListener(async (tab) => {
-  if (!tab.id) return;
-  const tabId = tab.id;
-
-  try {
-    const alreadyInjected = await isInjected(tabId);
-
-    if (!alreadyInjected) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['main-world-bridge.js'],
-        world: 'MAIN',
-      });
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['content.js'],
-        world: 'ISOLATED',
-      });
-    }
-
-    const toggleRes = (await chrome.tabs.sendMessage(tabId, {
-      type: 'TOGGLE_ANNOTATOR',
-    } satisfies RuntimeMessage)) as
-      | { active?: boolean; count?: number; uiLanguage?: UiLanguage }
-      | undefined;
-
-    await updateTabBadge(tabId, Boolean(toggleRes?.active), toggleRes?.count, toggleRes?.uiLanguage);
-  } catch (err) {
-    // Restricted pages (chrome://, chromewebstore, etc.) cannot be scripted
-    console.warn('[UIPin 界标] 无法在当前页面注入脚本:', err);
-  }
+  await handleActionClick(tab, actionDeps);
 });
 
 chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
   if (message.type === 'SET_BADGE') {
     const tabId = sender.tab?.id;
     if (tabId) {
-      void updateTabBadge(tabId, message.active, message.count, message.uiLanguage);
+      void updateTabBadge(
+        actionDeps,
+        tabId,
+        message.active,
+        message.count,
+        message.uiLanguage
+      );
     }
     sendResponse({ ok: true });
     return false;
