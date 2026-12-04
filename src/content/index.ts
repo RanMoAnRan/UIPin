@@ -24,6 +24,7 @@ import {
   type MoveReferenceRect,
 } from './move-guides';
 import { isStyleableElement, MovedElementManager } from './move-manager';
+import { configureOverlayHost, syncOverlayHostLayer } from './overlay-host';
 import { OVERLAY_STYLES } from './overlay-styles';
 import {
   copyImageOnlyToClipboard,
@@ -119,12 +120,17 @@ class AnnotatorController {
   private currentPageKey = '';
   private routeCheckTimer: number | null = null;
   private iframeCleanups: Array<() => void> = [];
+  private domLayerObserver: MutationObserver | null = null;
+  private layerSyncRafId: number | null = null;
+  private layerSyncForceReopen = false;
+  private iframeRescanPending = false;
   private systemThemeMql: MediaQueryList | null = null;
   private toastTimer: number | null = null;
   private rafId: number | null = null;
 
   // Pointer gesture state
   private pointerDown = false;
+  private pointerDownTarget: Element | null = null;
   private pointerStartX = 0;
   private pointerStartY = 0;
   private pointerStartedOnText = false;
@@ -186,6 +192,7 @@ class AnnotatorController {
     this.applyTheme();
     this.bindEvents();
     this.bindIframeListeners();
+    this.startDomLayerObserver();
     this.startRouteWatcher();
     this.refreshAllUI();
     this.syncBadge();
@@ -208,7 +215,9 @@ class AnnotatorController {
     this.manualPrompt = null;
     this.settingsOpen = false;
     this.stopRouteWatcher();
+    this.stopDomLayerObserver();
     this.unbindIframeListeners();
+    this.pointerDownTarget = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -296,6 +305,8 @@ class AnnotatorController {
       };
 
       const onMove = (e: MouseEvent) => this.onMouseMove(toTopMouse(e));
+      const onPDown = (e: PointerEvent) => this.onPointerDown(toTopMouse(e));
+      const onPUp = (e: PointerEvent) => this.onPointerUp(toTopMouse(e));
       const onDown = (e: MouseEvent) => this.onMouseDown(toTopMouse(e));
       const onUp = (e: MouseEvent) => this.onMouseUp(toTopMouse(e));
       const onClk = (e: MouseEvent) => this.onClick(toTopMouse(e));
@@ -303,6 +314,8 @@ class AnnotatorController {
       const onScr = () => this.onViewportChange();
 
       capturedWin.addEventListener('mousemove', onMove, true);
+      capturedWin.addEventListener('pointerdown', onPDown, true);
+      capturedWin.addEventListener('pointerup', onPUp, true);
       capturedWin.addEventListener('mousedown', onDown, true);
       capturedWin.addEventListener('mouseup', onUp, true);
       capturedWin.addEventListener('click', onClk, true);
@@ -312,6 +325,8 @@ class AnnotatorController {
       this.iframeCleanups.push(() => {
         try {
           capturedWin.removeEventListener('mousemove', onMove, true);
+          capturedWin.removeEventListener('pointerdown', onPDown, true);
+          capturedWin.removeEventListener('pointerup', onPUp, true);
           capturedWin.removeEventListener('mousedown', onDown, true);
           capturedWin.removeEventListener('mouseup', onUp, true);
           capturedWin.removeEventListener('click', onClk, true);
@@ -329,6 +344,107 @@ class AnnotatorController {
       cleanup();
     }
     this.iframeCleanups = [];
+  }
+
+  private scheduleOverlayLayerSync(forceReopen = false, rescanIframes = false): void {
+    if (!this.active || !this.host) return;
+    if (forceReopen) this.layerSyncForceReopen = true;
+    if (rescanIframes) this.iframeRescanPending = true;
+    if (this.layerSyncRafId !== null) return;
+    this.layerSyncRafId = requestAnimationFrame(() => {
+      this.layerSyncRafId = null;
+      const shouldForce = this.layerSyncForceReopen;
+      const shouldRescan = this.iframeRescanPending;
+      this.layerSyncForceReopen = false;
+      this.iframeRescanPending = false;
+      if (!this.active || !this.host) return;
+      syncOverlayHostLayer(this.host, document, { forceReopen: shouldForce });
+      if (shouldRescan) {
+        this.bindIframeListeners();
+      }
+    });
+  }
+
+  private startDomLayerObserver(): void {
+    this.stopDomLayerObserver();
+    if (typeof MutationObserver === 'undefined') return;
+
+    const isRelevantNode = (node: Node): { layer: boolean; iframe: boolean } => {
+      if (!(node instanceof Element)) return { layer: false, iframe: false };
+      if (this.host && (node === this.host || this.host.contains(node))) {
+        return { layer: false, iframe: false };
+      }
+      const tag = node.tagName.toLowerCase();
+      const isDialogOrPopover =
+        tag === 'dialog' ||
+        node.hasAttribute('popover') ||
+        Boolean(node.querySelector?.('dialog, [popover]'));
+      const isIframe = tag === 'iframe' || Boolean(node.querySelector?.('iframe'));
+      const isRootPortal =
+        node.parentElement === document.documentElement || node.parentElement === document.body;
+      return {
+        layer: isDialogOrPopover || isRootPortal,
+        iframe: isIframe,
+      };
+    };
+
+    this.domLayerObserver = new MutationObserver((records) => {
+      if (!this.active || !this.host) return;
+      let needsLayerSync = false;
+      let forceReopen = false;
+      let needsIframeRescan = false;
+
+      for (const rec of records) {
+        if (rec.target === this.host || this.host.contains(rec.target)) continue;
+        if (rec.type === 'attributes') {
+          if (rec.target instanceof Element) {
+            const tag = rec.target.tagName.toLowerCase();
+            if (tag === 'dialog' || rec.target.hasAttribute('popover')) {
+              needsLayerSync = true;
+              forceReopen = true;
+            }
+          }
+          continue;
+        }
+        for (const node of rec.addedNodes) {
+          const info = isRelevantNode(node);
+          if (info.layer) {
+            needsLayerSync = true;
+            forceReopen = true;
+          }
+          if (info.iframe) needsIframeRescan = true;
+        }
+        for (const node of rec.removedNodes) {
+          const info = isRelevantNode(node);
+          if (info.layer) needsLayerSync = true;
+          if (info.iframe) needsIframeRescan = true;
+        }
+      }
+
+      if (needsLayerSync || needsIframeRescan) {
+        this.scheduleOverlayLayerSync(forceReopen, needsIframeRescan);
+      }
+    });
+
+    this.domLayerObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['open', 'popover'],
+    });
+  }
+
+  private stopDomLayerObserver(): void {
+    if (this.domLayerObserver) {
+      this.domLayerObserver.disconnect();
+      this.domLayerObserver = null;
+    }
+    if (this.layerSyncRafId !== null) {
+      cancelAnimationFrame(this.layerSyncRafId);
+      this.layerSyncRafId = null;
+    }
+    this.layerSyncForceReopen = false;
+    this.iframeRescanPending = false;
   }
 
   private startRouteWatcher(): void {
@@ -375,10 +491,7 @@ class AnnotatorController {
 
     const host = document.createElement('div');
     host.id = 'uicx-root';
-    host.style.position = 'fixed';
-    host.style.inset = '0';
-    host.style.pointerEvents = 'none';
-    host.style.zIndex = '2147483647';
+    configureOverlayHost(host);
 
     const shadow = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
@@ -511,8 +624,8 @@ class AnnotatorController {
       this.toastEl
     );
 
-    document.documentElement.appendChild(host);
     this.host = host;
+    syncOverlayHostLayer(host, document);
   }
 
   private isInsideOverlay(event: Event): boolean {
@@ -522,9 +635,14 @@ class AnnotatorController {
 
   private bindEvents(): void {
     window.addEventListener('mousemove', this.onMouseMove, true);
+    window.addEventListener('pointerdown', this.onPointerDown, true);
+    window.addEventListener('pointerup', this.onPointerUp, true);
     window.addEventListener('mousedown', this.onMouseDown, true);
     window.addEventListener('mouseup', this.onMouseUp, true);
     window.addEventListener('click', this.onClick, true);
+    window.addEventListener('focusin', this.onFocusIn, true);
+    window.addEventListener('focus', this.onFocus, true);
+    window.addEventListener('toggle', this.onToggleEvent, true);
     window.addEventListener('dragstart', this.onDragStart, true);
     window.addEventListener('selectstart', this.onSelectStart, true);
     window.addEventListener('keydown', this.onKeyDown, true);
@@ -536,9 +654,14 @@ class AnnotatorController {
 
   private unbindEvents(): void {
     window.removeEventListener('mousemove', this.onMouseMove, true);
+    window.removeEventListener('pointerdown', this.onPointerDown, true);
+    window.removeEventListener('pointerup', this.onPointerUp, true);
     window.removeEventListener('mousedown', this.onMouseDown, true);
     window.removeEventListener('mouseup', this.onMouseUp, true);
     window.removeEventListener('click', this.onClick, true);
+    window.removeEventListener('focusin', this.onFocusIn, true);
+    window.removeEventListener('focus', this.onFocus, true);
+    window.removeEventListener('toggle', this.onToggleEvent, true);
     window.removeEventListener('dragstart', this.onDragStart, true);
     window.removeEventListener('selectstart', this.onSelectStart, true);
     window.removeEventListener('keydown', this.onKeyDown, true);
@@ -547,6 +670,59 @@ class AnnotatorController {
     window.removeEventListener('scroll', this.onViewportChange, true);
     window.removeEventListener('resize', this.onViewportChange, true);
   }
+
+  private onToggleEvent = (e: Event): void => {
+    if (!this.active || !this.host) return;
+    if (e.target === this.host || (e.target instanceof Node && this.host.contains(e.target))) {
+      return;
+    }
+    this.scheduleOverlayLayerSync(true);
+  };
+
+  private onFocusIn = (e: FocusEvent): void => {
+    if (!this.active) return;
+    if (this.isInsideOverlay(e)) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
+  };
+
+  private onFocus = (e: FocusEvent): void => {
+    if (!this.active) return;
+    if (!this.isInsideOverlay(e)) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const origin = path[0];
+    if (origin instanceof HTMLElement && origin.classList.contains('uicx-marker')) {
+      return;
+    }
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  };
+
+  private onPointerDown = (e: ProxiedMouseEvent): void => {
+    if (!this.active || e.button !== 0) return;
+    if (this.isInsideOverlay(e)) return;
+
+    this.pointerDownTarget =
+      this.hoverAdjustedByKey && this.hoveredEl
+        ? this.hoveredEl
+        : this.getTargetElementAt(e.clientX, e.clientY);
+
+    // Block page pointerdown listeners (e.g. Radix / Headless UI / AntD / Element Plus)
+    // so open dropdowns/popovers stay mounted until click completes.
+    // Do NOT call preventDefault() so native text selection keeps working.
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  };
+
+  private onPointerUp = (e: ProxiedMouseEvent): void => {
+    if (!this.active) return;
+    if (this.isInsideOverlay(e)) return;
+    if (this.pointerDown || this.moveDragging || this.pointerDownTarget !== null) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
+  };
 
   private onDragStart = (e: DragEvent): void => {
     if (!this.active) return;
@@ -848,16 +1024,37 @@ class AnnotatorController {
     if (dismissedFloating && !insideOverlay) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       this.armSuppressNextClick();
       return;
     }
 
-    if (insideOverlay || this.popover.isOpen()) return;
+    if (insideOverlay) return;
+
+    if (this.popover.isOpen()) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      return;
+    }
 
     if (this.manualPrompt !== null) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
       this.showToast(this.t.toastPromptLocked);
       return;
     }
+
+    if (!this.pointerDownTarget) {
+      this.pointerDownTarget =
+        this.hoverAdjustedByKey && this.hoveredEl
+          ? this.hoveredEl
+          : this.getTargetElementAt(e.clientX, e.clientY);
+    }
+
+    // Stop page mousedown handlers from closing open dropdowns/popovers before click fires
+    e.stopPropagation();
+    e.stopImmediatePropagation();
 
     if (this.moveMode) {
       const target =
@@ -927,6 +1124,8 @@ class AnnotatorController {
     if (!this.active) return;
 
     if (this.moveDragging && this.moveDragSource && this.moveSourceRect) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
       const source = this.moveDragSource;
       const sourceRect = this.moveSourceRect;
       const baseOffset = this.moveBaseOffset;
@@ -968,6 +1167,10 @@ class AnnotatorController {
     }
 
     if (!this.pointerDown) return;
+    if (!this.isInsideOverlay(e)) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    }
     this.pointerDown = false;
     const wasAltDrag = this.pointerAltKey;
     this.pointerAltKey = false;
@@ -1017,34 +1220,49 @@ class AnnotatorController {
 
     if (this.suppressNextClick) {
       this.suppressNextClick = false;
+      this.pointerDownTarget = null;
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       return;
     }
 
     if (this.popover.isOpen() || this.regionMode || this.moveMode) {
+      this.pointerDownTarget = null;
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       return;
     }
 
     if (this.manualPrompt !== null) {
+      this.pointerDownTarget = null;
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       this.showToast(this.t.toastPromptLocked);
       return;
     }
 
-    const target =
-      this.hoverAdjustedByKey && this.hoveredEl
-        ? this.hoveredEl
-        : this.getTargetElementAt(e.clientX, e.clientY);
+    const liveTarget = this.getTargetElementAt(e.clientX, e.clientY);
+    const downTarget = this.pointerDownTarget;
+    this.pointerDownTarget = null;
+
+    let target: Element | null;
+    if (this.hoverAdjustedByKey && this.hoveredEl) {
+      target = this.hoveredEl;
+    } else if (downTarget && downTarget !== liveTarget && !downTarget.isConnected) {
+      target = downTarget;
+    } else {
+      target = liveTarget ?? downTarget;
+    }
     if (!target) return;
     this.hoverAncestryStack = [];
     this.hoverAdjustedByKey = false;
 
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
 
     // Multi-select mode: Cmd+Shift (Mac) or Ctrl+Shift (Win/Linux)
     if (e.shiftKey && (e.metaKey || e.ctrlKey)) {
@@ -1234,13 +1452,19 @@ class AnnotatorController {
 
   private async openElementPopover(el: Element, x: number, y: number): Promise<void> {
     const session = this.sessionId;
+    // Capture DOM geometry & attributes synchronously before any async probe or blur can dismiss a popup/dropdown
+    const baseSnapshot = extractElementSnapshot(el);
     const fw = await probeFrameworkInfo(el);
     if (!this.isSessionValid(session)) return;
 
-    const snapshot = extractElementSnapshot(el, fw);
+    const snapshot: ElementSnapshot = fw ? { ...baseSnapshot, framework: fw } : baseSnapshot;
     const meta = fw
       ? `${snapshot.selector} · ${fw.framework} <${fw.componentName}>`
       : snapshot.selector;
+
+    if (this.host) {
+      syncOverlayHostLayer(this.host, document);
+    }
 
     this.popover.open({
       title: this.t.addElementTitle(this.nextNumber()),
@@ -1248,7 +1472,11 @@ class AnnotatorController {
       anchorX: x,
       anchorY: y,
       uiLanguage: this.settings.uiLanguage,
-      onCaptureScreenshot: () => this.captureViewportRectScreenshot(getElementViewportRect(el)),
+      onCaptureScreenshot: () => {
+        const liveRect = el.isConnected ? getElementViewportRect(el) : snapshot.rect;
+        const rect = liveRect.width >= 2 && liveRect.height >= 2 ? liveRect : snapshot.rect;
+        return this.captureViewportRectScreenshot(rect);
+      },
       onSave: ({ workType, priority, comment, includeScreenshot, screenshotDataUrl }) => {
         const now = Date.now();
         const item: AnnotationItem = {
@@ -1278,11 +1506,15 @@ class AnnotatorController {
     selectionWin: Window = window
   ): Promise<void> {
     const session = this.sessionId;
+    const baseSnapshot = extractElementSnapshot(containerEl);
     const fw = await probeFrameworkInfo(containerEl);
     if (!this.isSessionValid(session)) return;
 
-    const snapshot = extractElementSnapshot(containerEl, fw);
+    const snapshot: ElementSnapshot = fw ? { ...baseSnapshot, framework: fw } : baseSnapshot;
     selectionWin.getSelection()?.removeAllRanges();
+    if (this.host) {
+      syncOverlayHostLayer(this.host, document);
+    }
 
     this.popover.open({
       title: this.t.addTextTitle(this.nextNumber()),
@@ -1346,15 +1578,22 @@ class AnnotatorController {
     if (this.multiSelected.length === 0) return;
     const session = this.sessionId;
     const targets = [...this.multiSelected];
+    const baseSnapshots = targets.map((el) => extractElementSnapshot(el));
     const snapshots: ElementSnapshot[] = await Promise.all(
-      targets.map(async (el) => {
+      targets.map(async (el, idx) => {
         const fw = await probeFrameworkInfo(el);
-        return extractElementSnapshot(el, fw);
+        const base = baseSnapshots[idx]!;
+        return fw ? { ...base, framework: fw } : base;
       })
     );
     if (!this.isSessionValid(session)) return;
 
-    const lastRect = getElementViewportRect(targets[targets.length - 1]!);
+    const lastEl = targets[targets.length - 1]!;
+    const lastLiveRect = lastEl.isConnected ? getElementViewportRect(lastEl) : baseSnapshots[baseSnapshots.length - 1]!.rect;
+    const lastRect = lastLiveRect.width > 0 || lastLiveRect.height > 0 ? lastLiveRect : baseSnapshots[baseSnapshots.length - 1]!.rect;
+    if (this.host) {
+      syncOverlayHostLayer(this.host, document);
+    }
 
     this.popover.open({
       title: this.t.addMultiTitle(this.nextNumber(), snapshots.length),

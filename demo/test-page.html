@@ -131,7 +131,32 @@
         <button class="btn" type="button" data-spa-route="settings">设置页</button>
       </div>
     </div>
+
+    <div class="card" data-testid="card-modal-dropdown">
+      <h3>9. 顶层弹窗 & 下拉菜单标注测试</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;position:relative;">
+        <button id="open-modal-btn" class="btn" type="button">打开原生 Dialog 弹窗</button>
+        <button id="open-dropdown-btn" class="btn" type="button" style="background:#0f766e;">展开下拉菜单</button>
+        <div
+          id="demo-dropdown-menu"
+          style="display:none;position:absolute;top:40px;left:0;z-index:2147483647;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:6px;min-width:180px;box-shadow:0 12px 28px rgba(15,23,42,.18);"
+        >
+          <button type="button" class="demo-dd-item" style="display:block;width:100%;text-align:left;padding:7px 10px;border:none;background:transparent;cursor:pointer;border-radius:6px;">选项 A：导出报告</button>
+          <button type="button" class="demo-dd-item" style="display:block;width:100%;text-align:left;padding:7px 10px;border:none;background:transparent;cursor:pointer;border-radius:6px;">选项 B：批量归档</button>
+        </div>
+      </div>
+    </div>
   </section>
+
+  <dialog id="demo-modal" style="border:none;border-radius:14px;padding:24px;max-width:420px;box-shadow:0 24px 48px rgba(15,23,42,.28);">
+    <h3 style="margin:0 0 8px;">原生 Top-Layer 弹窗</h3>
+    <p style="margin:0 0 14px;color:#475569;font-size:13px;">先打开此弹窗再开启 UIPin，测试能否直接高亮、点击并批注弹窗内元素。</p>
+    <input id="modal-input" type="text" placeholder="弹窗内输入框" style="width:100%;box-sizing:border-box;padding:8px;margin-bottom:14px;border:1px solid #cbd5e1;border-radius:8px;" />
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button id="modal-cancel-btn" type="button" style="padding:7px 14px;border:1px solid #cbd5e1;background:#fff;border-radius:8px;cursor:pointer;">取消</button>
+      <button id="modal-confirm-btn" class="btn" type="button">确认提交</button>
+    </div>
+  </dialog>
 
   <script>
     // Mount Open Shadow DOM demo
@@ -172,6 +197,31 @@
     });
     window.addEventListener('popstate', syncRouteLabel);
     syncRouteLabel();
+
+    // Native modal <dialog> & pointerdown-dismiss dropdown demo
+    const demoModal = document.getElementById('demo-modal');
+    document.getElementById('open-modal-btn')?.addEventListener('click', () => {
+      demoModal?.showModal();
+    });
+    document.getElementById('modal-cancel-btn')?.addEventListener('click', () => {
+      demoModal?.close();
+    });
+    document.getElementById('modal-confirm-btn')?.addEventListener('click', () => {
+      demoModal?.close();
+    });
+
+    const ddBtn = document.getElementById('open-dropdown-btn');
+    const ddMenu = document.getElementById('demo-dropdown-menu');
+    ddBtn?.addEventListener('click', () => {
+      if (!ddMenu) return;
+      ddMenu.style.display = ddMenu.style.display === 'none' ? 'block' : 'none';
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!ddMenu || ddMenu.style.display === 'none') return;
+      if (e.target !== ddBtn && !ddBtn?.contains(e.target)) {
+        ddMenu.style.display = 'none';
+      }
+    });
   </script>
 </body>
 </html>
